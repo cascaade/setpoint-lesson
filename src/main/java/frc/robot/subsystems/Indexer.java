@@ -1,5 +1,11 @@
 package frc.robot.subsystems;
 
+import static edu.wpi.first.units.Units.Amps;
+import static edu.wpi.first.units.Units.Meters;
+import static edu.wpi.first.units.Units.Volts;
+import static frc.robot.Constants.IndexerConstants.INDEXER_MOTOR_CAN_ID;
+import static frc.robot.Constants.IndexerConstants.INDEXER_MOTOR_CONFIG;
+
 import com.revrobotics.PersistMode;
 import com.revrobotics.RelativeEncoder;
 import com.revrobotics.ResetMode;
@@ -8,38 +14,39 @@ import com.revrobotics.spark.SparkBase.ControlType;
 import com.revrobotics.spark.SparkClosedLoopController;
 import com.revrobotics.spark.SparkLowLevel.MotorType;
 import com.revrobotics.spark.SparkMax;
-import edu.wpi.first.networktables.DoubleEntry;
-import edu.wpi.first.networktables.DoublePublisher;
-import edu.wpi.first.networktables.NetworkTable;
-import edu.wpi.first.networktables.NetworkTableInstance;
+import com.revrobotics.spark.config.SparkMaxConfig;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
-
-import static frc.robot.Constants.IndexerConstants.INDEXER_MOTOR_CAN_ID;
-import static frc.robot.Constants.IndexerConstants.INDEXER_MOTOR_CONFIG;
+import org.littletonrobotics.junction.Logger;
+import org.littletonrobotics.junction.networktables.LoggedNetworkNumber;
 
 public class Indexer extends SubsystemBase {
     private final SparkMax indexerMotor = new SparkMax(INDEXER_MOTOR_CAN_ID, MotorType.kBrushless);
     private final RelativeEncoder indexerEncoder = indexerMotor.getEncoder();
     private final SparkClosedLoopController indexerController = indexerMotor.getClosedLoopController();
 
-    private final DoubleEntry setpointEntry;
-    private final DoublePublisher positionPublisher;
-    private final DoublePublisher velocityPublisher;
+    private final IndexerIOInputsAutoLogged inputs = new IndexerIOInputsAutoLogged();
+    private final LoggedNetworkNumber setpoint = new LoggedNetworkNumber("/Indexer/Setpoint", 0.0);
+
+    private final LoggedNetworkNumber kP = new LoggedNetworkNumber("/Indexer/kP", 0.0);
+    private final LoggedNetworkNumber kI = new LoggedNetworkNumber("/Indexer/kI", 0.0);
+    private final LoggedNetworkNumber kD = new LoggedNetworkNumber("/Indexer/kD", 0.0);
+
+    private double lastKP = kP.get();
+    private double lastKI = kI.get();
+    private double lastKD = kD.get();
 
     public Indexer() {
-        NetworkTable table = NetworkTableInstance.getDefault().getTable("Indexer");
-        setpointEntry = table.getDoubleTopic("Setpoint").getEntry(0);
-        setpointEntry.set(0);
-        positionPublisher = table.getDoubleTopic("CurrentRotations").publish();
-        velocityPublisher = table.getDoubleTopic("CurrentRPM").publish();
-
-        indexerMotor.configure(INDEXER_MOTOR_CONFIG, ResetMode.kNoResetSafeParameters, PersistMode.kPersistParameters);
+        indexerMotor.configure(
+            INDEXER_MOTOR_CONFIG,
+            ResetMode.kNoResetSafeParameters,
+            PersistMode.kPersistParameters
+        );
     }
 
     public Command runGoToSetpoint() {
         return run(() -> {
-            indexerController.setSetpoint(setpointEntry.get(), ControlType.kPosition, ClosedLoopSlot.kSlot0);
+            indexerController.setSetpoint(setpoint.get(), ControlType.kPosition, ClosedLoopSlot.kSlot0);
         });
     }
 
@@ -51,7 +58,28 @@ public class Indexer extends SubsystemBase {
 
     @Override
     public void periodic() {
-        positionPublisher.set(indexerEncoder.getPosition());
-        velocityPublisher.set(indexerEncoder.getVelocity());
+        double currentP = kP.get();
+        double currentI = kI.get();
+        double currentD = kD.get();
+
+        if (currentP != lastKP || currentI != lastKI || currentD != lastKD) {
+            SparkMaxConfig pidConfig = new SparkMaxConfig();
+            pidConfig.closedLoop.pid(currentP, currentI, currentD);
+            indexerMotor.configure(
+                pidConfig,
+                ResetMode.kNoResetSafeParameters,
+                PersistMode.kNoPersistParameters
+            );
+
+            lastKP = currentP;
+            lastKI = currentI;
+            lastKD = currentD;
+        }
+
+        inputs.distance.mut_replace(indexerEncoder.getPosition(), Meters);
+        inputs.appliedVolts.mut_replace(indexerMotor.getAppliedOutput() * indexerMotor.getBusVoltage(), Volts);
+        inputs.current.mut_replace(indexerMotor.getOutputCurrent(), Amps);
+
+        Logger.processInputs("Indexer", inputs);
     }
 }
